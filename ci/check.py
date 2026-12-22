@@ -48,7 +48,7 @@ def main():
     result={"revision":revision,"approved_files":len(files),"task":args.task}
     os.environ["FW_OFFLINE_TEST"]="1"
     sys.addaudithook(offline)
-    result["policy_tests"]=suite(ROOT/"ci",9)
+    result["policy_tests"]=suite(ROOT/"ci",22)
     if args.task!="policy":
         require(sys.platform=="win32","Windows required for the broker tests")
         blob=archive(candidate)

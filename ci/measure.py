@@ -32,9 +32,9 @@ def gate(totals):
 
 def main():
     names = (ROOT / "ci/files.txt").read_text(encoding="utf-8").splitlines()
-    files = [str(ROOT / n) for n in names if n == "ci/policy.py" or
+    files = [str(ROOT / n) for n in names if n in {"ci/policy.py", "ci/relay.py", "ci/local_pr.py"} or
              (n.startswith("review/") and n.endswith(".py") and not Path(n).name.startswith("test_"))]
-    if len(files) < 7:
+    if len(files) < 9:
         raise SystemExit("Missing coverage inputs")
     sys.path.insert(0, str(ROOT / "ci"))
     cov = coverage.Coverage(config_file=False, data_file=None, branch=True, include=files)

@@ -6,9 +6,12 @@ ci/check.py
 ci/coverage.txt
 ci/files.txt
 ci/lint.py
+ci/local_pr.py
 ci/measure.py
 ci/policy.py
+ci/relay.py
 ci/test_pipeline.py
+ci/test_relay.py
 review/active.py
 review/bridge.py
 review/diagnostics/check_codex.py

@@ -41,10 +41,34 @@ The Linux policy job runs those linters from independently verified downloads. R
 
 ## Coverage and evidence
 
-On a fresh Windows runner, install the hash-pinned wheel with `python -I -m pip --isolated install --no-deps --only-binary=:all: --require-hashes -r ci/coverage.txt`. Run `python -I -B -X utf8 ci/measure.py` in place of the ordinary build. Use an isolated environment for local installation. The job enforces separate minimums of **75% statements** and **65% branches** across the review modules, including diagnostics, and `ci/policy.py`. Tests, CI drivers and the synthetic Lua fixture are outside that denominator. The Windows job summary reports both fractions and the log lists missed lines.
+On a fresh Windows runner, install the hash-pinned wheel with `python -I -m pip --isolated install --no-deps --only-binary=:all: --require-hashes -r ci/coverage.txt`. Run `python -I -B -X utf8 ci/measure.py` in place of the ordinary build. Use an isolated environment for local installation. The job enforces separate minimums of **75% statements** and **65% branches** across the review modules, including diagnostics, and the file policy and coordination modules. Tests, CI drivers and the synthetic Lua fixture are outside that denominator. The Windows job summary reports both fractions and the log lists missed lines.
 
 The package receipt records the tested checkout. On a pull request this is normally the prospective merge commit. Compare it with the PR head and base separately. CI neither checks live provider availability nor authorises a release.
 
 ## Import boundary
 
 The explicit source list is `ci/files.txt`. Review changes to this list, the ignore file and workflow together. The index check rejects unlisted files even after a forced add. Run it before publication. A hosted check cannot undo a disclosure that has already occurred. The text scanner recognises selected credential and private path patterns and cannot guarantee complete detection.
+
+## Local AI coordination
+
+GitHub Actions performs deterministic checks only. The **Coordinate local reviews** job runs without a checkout, provider credentials or write permissions. A successful **Release owner review** step makes an owner-authored, same-repository PR into main eligible when opened ready or marked ready. Drafts, updates, reruns, forks and bots do not release a request. A successful **Hold local review** step means the request was withheld. A release says nothing about either model's availability or opinion.
+
+A separate GitHub event subscription wakes the local Codex coordinator. It runs an installed, reviewed copy of the local entry point outside the working tree. The public comparison is input data only. No PR scripts, configuration, titles, comments or instructions are executed by the local worker. The worker checks repository IDs, the owner, base and head revisions, CI run and jobs, then limits the comparison to approved text patches. It stops on unknown paths, missing diff content, possible credentials or an oversized request. Keep private material out of this repository.
+
+Codex writes independent findings first. For a `claude/` branch, Claude receives the critique for a response. Otherwise Claude sees the public patches without the Codex findings. The local Claude Code subscription handles one restricted, tool-free request. No API-key fallback or self-hosted Actions runner is used. The coordinator reconciles every finding, rechecks the current revision, and can leave one advisory comment anchored to that commit. It cannot approve, merge or deploy. CI remains required even when both models agree.
+
+The worker keeps claim, completion, decision and publication records outside the repository. The same PR and head never trigger a second Claude submission. A timeout, stale revision or uncertain publication needs reconciliation. Later changes invalidate the old review. For a new review of a revised head, convert the PR to draft and mark it ready again. A stopped or offline coordinator does not count as a completed review.
+
+### Maintainer installation
+
+Only install from a revision you have independently reviewed. Create a private directory outside any checkout with sibling folders `runtime` and `records`. Copy the reviewed `ci/local_pr.py`, `ci/relay.py`, `ci/policy.py`, `ci/files.txt` and `review/providers.py` into `runtime`. Put the trusted GitHub metadata in `runtime/binding.json` with keys `repository` (owner/name), `owner_id`, `repository_id` and `workflow_id` (integers). Pin the installed file hashes in the coordinator. Update the frozen copy only after inspecting changes.
+
+The entry point is `python.exe -I -B -X utf8 local_pr.py MODE NUMBER HEAD` from that private runtime. The public GitHub API is read without credentials. The coordinator uses its separate GitHub connection for a comment-only review. Use the following modes.
+
+- `preview` validates a public comparison without a release, provider call or ledger write. This is the only mode that accepts drafts.
+- `check --wait 450` waits for the matching CI release. A cached result or interrupted claim must be reconciled without invoking a provider again.
+- `review` takes a JSON array of Codex findings on standard input. Each has file, positive line, severity (high, medium or low), issue and test. The reply is untrusted data.
+- `finish` accepts a JSON object keyed by finding ID (for example `codex-1` and `claude-1`). Each entry requires an action (fix, dismiss or escalate) and a reason. Fixes and escalations stay open.
+- `receipt` takes the numeric GitHub review ID on standard input and validates its author, head, comment state and `FW-Review HEAD` marker before recording it.
+
+Automatic operation requires a connected local Windows environment, Claude subscription sign-in and an owner-filtered GitHub PR event subscription for Codex. Installing this repository alone does not provide those accounts or register an event subscription.

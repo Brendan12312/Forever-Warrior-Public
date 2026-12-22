@@ -9,7 +9,7 @@ import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-ALLOWED = frozenset((ROOT / "ci/files.txt").read_text(encoding="utf-8").splitlines())
+ALLOWED = frozenset(Path(__file__).resolve().with_name("files.txt").read_text(encoding="utf-8").splitlines())
 SENSITIVE = re.compile(
     rb"-----BEGIN (?:OPENSSH |EC |RSA )?PRIVATE KEY-----|"
     rb"\b(?:gh[pousr]_[\w]{25,}|github_pat_[\w]{25,}|sk-[A-Za-z0-9_-]{28,})|"

@@ -32,3 +32,6 @@
 !/review/test_bridge.py
 !/tests/fixtures/Sample/Main.lua
 !/tests/fixtures/Sample/Sample.toc
+!/ci/local_pr.py
+!/ci/relay.py
+!/ci/test_relay.py

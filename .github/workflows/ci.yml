@@ -2,6 +2,7 @@ name: Forever Warrior CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   merge_group:
   push:
     branches: [main]
@@ -100,3 +101,31 @@ jobs:
           test "$SOURCE_RESULT" = success
           test "$BUILD_RESULT" = success
           test "$VERIFY_RESULT" = success
+
+  coordinate:
+    name: Coordinate local reviews
+    needs: required
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 2
+    steps:
+      - name: Release owner review
+        id: release
+        if: >-
+          github.run_attempt == 1 &&
+          (github.event.action == 'opened' || github.event.action == 'ready_for_review') &&
+          !github.event.pull_request.draft &&
+          github.base_ref == 'main' &&
+          github.event.pull_request.head.repo.id == github.event.repository.id &&
+          github.event.pull_request.user.type == 'User' &&
+          github.event.pull_request.user.id == github.event.repository.owner.id &&
+          github.event.sender.id == github.event.repository.owner.id
+        env:
+          HEAD_ID: ${{ github.event.pull_request.head.sha }}
+          BASE_ID: ${{ github.event.pull_request.base.sha }}
+        run: |
+          printf 'Local review eligible for %s against %s. This is a routing decision only.\n' "$HEAD_ID" "$BASE_ID" >> "$GITHUB_STEP_SUMMARY"
+      - name: Hold local review
+        if: ${{ steps.release.outcome == 'skipped' }}
+        run: echo "No local review requested for this event." >> "$GITHUB_STEP_SUMMARY"
