@@ -4,7 +4,7 @@ Continuous integration and offline review tools for the Forever Warrior project.
 
 ## Development pipeline
 
-Pull requests run on GitHub-hosted Ubuntu and Windows runners. Reviews use synthetic packets. Please use fictional data for examples, test cases and issue reports.
+Pull requests run on GitHub-hosted Ubuntu and Windows runners. CI tests use synthetic packets. Please use fictional data for examples, test cases and issue reports.
 
 ## Verification
 
@@ -55,9 +55,25 @@ GitHub Actions performs deterministic checks only. The **Coordinate local review
 
 A separate GitHub event subscription wakes the local Codex coordinator. It runs an installed, reviewed copy of the local entry point outside the working tree. The public comparison is input data only. No PR scripts, configuration, titles, comments or instructions are executed by the local worker. The worker checks repository IDs, the owner, base and head revisions, CI run and jobs, then limits the comparison to approved text patches. It stops on unknown paths, missing diff content, possible credentials or an oversized request. Keep private material out of this repository.
 
-Codex writes independent findings first. For a `claude/` branch, Claude receives the critique for a response. Otherwise Claude sees the public patches without the Codex findings. The local Claude Code subscription handles one restricted, tool-free request. No API-key fallback or self-hosted Actions runner is used. The coordinator reconciles every finding, rechecks the current revision, and can leave one advisory comment anchored to that commit. It cannot approve, merge or deploy. CI remains required even when both models agree.
+Codex writes independent findings first. For a `claude/` branch, Claude receives the critique for a response. Otherwise Claude sees the public patches without the Codex findings. The local Claude Code subscription handles assessment and review in separate sessions. No API-key fallback or self-hosted Actions runner is used. The coordinator reconciles every finding, rechecks the current revision, and can leave one advisory comment anchored to that commit. It cannot approve, merge or deploy. CI remains required even when both models agree.
 
-The worker keeps claim, completion, decision and publication records outside the repository. The same PR and head never trigger a second Claude submission. A timeout, stale revision or uncertain publication needs reconciliation. Later changes invalidate the old review. For a new review of a revised head, convert the PR to draft and mark it ready again. A stopped or offline coordinator does not count as a completed review.
+The worker keeps claim, completion, decision and publication records outside the repository. Each stage may be claimed only once per PR and head. A timeout, stale revision or uncertain publication needs reconciliation. Later changes invalidate the old review. For a new review of a revised head, convert the PR to draft and mark it ready again. A stopped or offline coordinator does not count as a completed review.
+
+## Model selection and worker records
+
+A ready review has one coordinator. The coordinator makes its assessment before requesting an independent assessment from a tool-free Sonnet session at medium effort. The assessor sees the approved patches without the coordinator's choice. The highest of the policy minimum and the two assessments determines both reviewers. The more demanding change determines the tier for a mixed PR.
+
+| Tier | Typical change | Codex worker | Claude reviewer |
+| --- | --- | --- | --- |
+| Routine | Small wording edit | GPT-6 Luna, low | Haiku, default |
+| Standard | Isolated tests or fixture | GPT-6.2 Sol, medium | Sonnet, medium |
+| Advanced | Implementation change | GPT-6.3 Astra, high | Sonnet, high |
+| Complex | Interactions, uncertainty, large changes | GPT-6.3 Astra, extra high | Opus, extra high |
+| Critical | Permissions, CI workflow, review policy or model launcher | GPT-6.3 Astra, max | Opus, max |
+
+CI and packaging use no models. A successful plan reserves one Codex reviewer for a given PR and head because an independent assessment of the code is required. The coordinator checks the available model and effort before requesting that worker with fresh context. The worker cannot delegate. The subscription CLI makes at most two separate one-turn calls per eligible head, one to classify and one to review. They have no tools. There is no automatic retry, model downgrade or recursive escalation. A critical finding cannot be dismissed in the decision record. Unresolved disagreements remain open.
+
+The local journal is outside the repository. Run the installed entry point in `status` mode with the PR number and head for a timestamped history. It reports the two recommendations, minimum tier, allocation, reported worker ID, provider model metadata and outstanding issues without reading GitHub or calling a model. An incomplete claim remains unconfirmed. This history tracks this coordinator's actions only. A worker ID and launch parameters are controller records. They do not independently certify the backend or effective reasoning effort. The Claude adapter checks the session, response and usage model names and rejects contradictory metadata. Missing effort metadata is recorded as unknown.
 
 ### Maintainer installation
 
@@ -67,7 +83,10 @@ The entry point is `python.exe -I -B -X utf8 local_pr.py MODE NUMBER HEAD` from 
 
 - `preview` validates a public comparison without a release, provider call or ledger write. This is the only mode that accepts drafts.
 - `check --wait 450` waits for the matching CI release. A cached result or interrupted claim must be reconciled without invoking a provider again.
-- `review` takes a JSON array of Codex findings on standard input. Each has file, positive line, severity (high, medium or low), issue and test. The reply is untrusted data.
+- `plan` takes a JSON object with tier and reason. It obtains a separate assessment, sets the minimum model and effort and reserves the worker slot. Do not start a worker from a cached record.
+- `started` takes model, effort and worker in a JSON object matching the launch request. Record the actual returned worker ID once.
+- `review` takes a JSON object with launch (the recorded object) and findings (an array). Each finding has file, positive line, severity (high, medium or low), issue and test. The reply is untrusted data.
+- `status` reads only the local journal.
 - `finish` accepts a JSON object keyed by finding ID (for example `codex-1` and `claude-1`). Each entry requires an action (fix, dismiss or escalate) and a reason. Fixes and escalations stay open.
 - `receipt` takes the numeric GitHub review ID on standard input and validates its author, head, comment state and `FW-Review HEAD` marker before recording it.
 

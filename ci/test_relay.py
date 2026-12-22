@@ -37,14 +37,25 @@ class Coordination(unittest.TestCase):
         self.issue = dict(file="README.md", line=1, severity="low", issue="Check the revision",
                           test="Reject any old reply")
         self.sent = []
+        self.manager = {"tier": "routine", "reason": "Simple wording only"}
+        self.opinion = "routine"
+        self.launch = {"model":"gpt-6-luna", "effort":"low", "worker":"fixture-worker"}
+        self.audit = Mock(return_value=self.assess)
         self.prepare = Mock(return_value=self.provider)
         self.response = dict(commit_id=self.head, user=dict(id=7), state="COMMENTED",
                              body="FW-Review " + self.head)
 
+    def assess(self, data):
+        self.audit_packet = data
+        files = json.loads(data.split(b"\n", 1)[1])
+        key = r.binding(self.cfg, self.pr, 5, self.head)
+        challenge = r.digest(r.encode({"revision":key, "patches":files}))[:24]
+        return json.dumps(dict(challenge=challenge, tier=self.opinion, reason="Independent assessment")), {}
+
     def provider(self, data):
         self.sent.append(data)
         task = json.loads(data.split(b"\n", 1)[1])
-        return json.dumps({"challenge": r.digest(r.encode(task))[:24], "findings": [self.issue]})
+        return json.dumps({"challenge": r.digest(r.encode(task))[:24], "findings": [self.issue]}), {}
 
     def get(self, path):
         if path == "pulls/5":
@@ -60,9 +71,88 @@ class Coordination(unittest.TestCase):
         raise AssertionError(path)
 
     def call(self, mode="review", payload=None):
+        if mode == "review":
+            if not r.routing_dir(self.root, self.key).exists():
+                self.call("plan", self.manager)
+                self.call("started", self.launch)
+            if not isinstance(payload, dict):
+                payload = {"launch": self.launch, "findings": [] if payload is None else payload}
         return local_pr.run(self.cfg, self.root, 5, self.head, mode, self.get,
-                            self.prepare, [] if payload is None else payload)
+                            self.audit if mode == "plan" else self.prepare, payload)
 
+
+    def test_tiers_and_one_line_floors(self):
+        basic = self.manager
+        for name, tier in (("README.md", "routine"), ("ci/test_relay.py", "standard"),
+                           ("review/flow.py", "advanced"), ("ci/policy.py", "critical"),
+                           (".github/workflows/ci.yml", "critical")):
+            self.assertEqual(r.select({name: "one"}, basic, basic)["tier"], tier)
+        self.assertEqual(r.minimum({"README.md": "credentials"}), "complex")
+        self.assertEqual(r.minimum({"README.md": "x"*80000}), "critical")
+        self.assertEqual(r.select({"README.md": "text"}, basic, dict(basic, tier="complex"))["claude"],
+                         {"model": "opus", "effort": "xhigh"})
+        self.assertEqual(r.select({"README.md": "text"}, dict(basic, tier="critical"), basic)["codex"],
+                         {"model": "gpt-6.3-astra", "effort": "max"})
+
+    def test_blind_auditor_and_single_slot(self):
+        self.opinion = "critical"
+        plan = self.call("plan", self.manager)["plan"]
+        self.assertNotIn(self.manager["reason"].encode(), self.audit_packet)
+        self.assertEqual(plan["route"]["tier"], "critical")
+        self.assertEqual(self.call("check")["state"], "routing-claimed")
+        with self.assertRaises(ValueError):
+            self.call("plan", self.manager)
+        self.audit.assert_called_once()
+        for item in (self.launch, dict(self.launch, model="gpt-6.3-astra", effort="xhigh"),
+                     dict(plan["route"]["codex"], worker="")):
+            with self.assertRaises(ValueError):
+                self.call("started", item)
+        right = dict(plan["route"]["codex"], worker="fixture")
+        self.call("started", right)
+        with self.assertRaises(FileExistsError):
+            self.call("started", right)
+        with self.assertRaises(ValueError):
+            self.call()
+        self.prepare.assert_not_called()
+
+    def test_bad_assessment_stops_and_is_not_retried(self):
+        self.opinion = "fastest"
+        with self.assertRaises(ValueError):
+            self.call("plan", self.manager)
+        with self.assertRaises(ValueError):
+            self.call("plan", self.manager)
+        self.audit.assert_called_once()
+        self.assertEqual(self.call("status")["state"], "unconfirmed")
+        self.prepare.assert_not_called()
+
+    def test_tamper_or_wrong_run_prevents_start(self):
+        self.call("plan", self.manager)
+        self.file["patch"] = self.file["patch"].replace("new", "different")
+        with self.assertRaises(ValueError):
+            self.call("started", self.launch)
+        p = r.routing_dir(self.root, self.key) / "route.json"
+        p.write_bytes(b"{}")
+        with self.assertRaises(ValueError):
+            self.call("status")
+        self.prepare.assert_not_called()
+
+    def test_launch_cannot_change_and_status_is_local(self):
+        self.assertEqual(self.call("status")["state"], "unclaimed")
+        self.call("plan", self.manager)
+        self.call("started", self.launch)
+        for field in ("model", "worker", "effort"):
+            with self.assertRaises(ValueError):
+                self.call(payload=dict(launch=dict(self.launch, **{field:"other"}), findings=[]))
+        self.prepare.assert_not_called()
+        self.call(payload=[dict(self.issue, severity="high")])
+        with self.assertRaises(ValueError):
+            self.call("finish", {k:dict(action="dismiss", reason="No evidence") for k in ("codex-1","claude-1")})
+        self.call("finish", {k:dict(action="escalate", reason="Requires investigation") for k in ("codex-1","claude-1")})
+        result = local_pr.run(self.cfg, self.root, 5, self.head, "status", None, None)
+        self.assertEqual(result["state"], "open issues")
+        self.assertEqual(len(result["events"]), 6)
+        self.assertEqual(result["launch_reported"], self.launch)
+        self.assertNotIn("issue", result["launch_reported"])
 
     def test_runtime_policy_loads_in_flat_install(self):
         import importlib.util
@@ -189,9 +279,9 @@ class Coordination(unittest.TestCase):
     def test_duplicate_claim_and_modified_receipt(self):
         files = r.changes(self.key, self.diff)
         first = self.call()["review"]
-        self.assertEqual(r.exchange(self.root, self.key, 90, files, [], self.prepare, lambda: None), first)
+        self.assertEqual(r.exchange(self.root, self.key, 90, files, dict(launch=self.launch,findings=[]), self.prepare, lambda: None), first)
         with self.assertRaises(ValueError):
-            r.exchange(self.root, self.key, 91, files, [], self.prepare, lambda: None)
+            r.exchange(self.root, self.key, 91, files, dict(launch=self.launch,findings=[]), self.prepare, lambda: None)
         (self.folder / "review.json").write_bytes(b"{}")
         with self.assertRaises(ValueError):
             self.call()

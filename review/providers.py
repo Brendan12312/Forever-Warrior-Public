@@ -73,12 +73,12 @@ def check(provider,work):
         raise Unavailable('invalid-recipient')
     return binary,env,version.group()
 
-def arguments(provider,work):
+def arguments(provider,work,family='sonnet',effort='low'):
     if provider=='claude':
         return ['--print','--safe-mode','--restricted','--strict-mcp-config','--no-chrome',
                 '--disable-slash-commands','--tools','','--permission-mode','dontAsk',
                 '--permission-prompts','none','--no-session-persistence','--output-format','json',
-                '--max-turns','1','--max-budget-usd','0.30','--model','sonnet','--effort','low']
+                '--max-turns','1','--max-budget-usd','0.30','--model',family]+(['--effort',effort] if effort else [])
     opts=['-a','never','exec','--skip-git-repo-check','--sandbox','read-only','--ephemeral',
           '--ignore-user-config','--json','--color','never']
     for feature in ('apps','browser_use','computer_use','in_app_browser','shell_tool','unified_exec',
@@ -149,6 +149,64 @@ def prepare(provider):
         done=command(args,work,env,timeout=100,data=packet)
         return parse(provider,done)
     return version,invoke
+
+def routed_response(done, target):
+    """Inspect provider metadata, never use model names from generated text."""
+    try:
+        events = [json.loads(row) for row in done.stdout.splitlines() if row.strip()]
+        starts = [e for e in events if e.get("type") == "system" and e.get("subtype") == "init"]
+        results = [e for e in events if e.get("type") == "result"]
+        messages = [e["message"] for e in events if e.get("type") == "assistant"]
+        if len(results) != 1 or len(starts) != 1 or not messages or done.returncode:
+            raise Unavailable(classify(decode(done.stdout + done.stderr)))
+        init, result = starts[0], results[0]
+        model = init["model"]
+        observed = {m["model"] for m in messages}
+        if (not re.fullmatch(r"claude-" + target["model"] + r"-[0-9][0-9-]*", model)
+                or observed != {model} or set(result["modelUsage"]) != {model}):
+            raise Unavailable("unexpected-claude-model")
+        if (any(c.get("type") not in ("text", "thinking", "redacted_thinking")
+                for m in messages for c in m["content"])
+                or any(e.get("type") == "user" for e in events)):
+            raise Unavailable("unexpected-tool-event")
+        if (result.get("is_error") or result.get("subtype") != "success"
+                or result.get("num_turns") != 1 or result.get("permission_denials")
+                or result.get("stop_reason") != "end_turn"):
+            raise Unavailable("invalid-completion")
+        efforts = {e[k] for e in [init, *messages, result]
+                   for k in ("effort", "effortLevel", "reasoning_effort") if e.get(k)}
+        if efforts and target["effort"] and efforts != {target["effort"]}:
+            raise Unavailable("unexpected-claude-effort")
+        return result["result"], {"requested": target, "model_observed": model,
+                                  "effort_observed": next(iter(efforts)) if len(efforts) == 1 else None}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise Unavailable("incomplete-claude-metadata") from None
+
+
+def prepare_routed(target):
+    family, effort = target["model"], target["effort"]
+    allowed = {("haiku", None), ("sonnet", "medium"), ("sonnet", "high"),
+               ("opus", "xhigh"), ("opus", "max")}
+    if (family, effort) not in allowed:
+        raise Unavailable("invalid-route")
+    base = Path(tempfile.gettempdir())
+    if base.resolve() != base:
+        raise Unavailable("redirected-temp-root")
+    work = Path(tempfile.mkdtemp(prefix="fw-route-", dir=base))
+    binary, env, version = check("claude", work)
+    if any(k.startswith(("ANTHROPIC_DEFAULT_", "ANTHROPIC_MODEL", "CLAUDE_CODE_EFFORT_LEVEL",
+                         "CLAUDE_CODE_SUBAGENT_MODEL")) for k in env):
+        raise Unavailable("model-override")
+    env.update(TEMP=str(work), TMP=str(work))
+    argv = [binary, *arguments("claude", work, family, effort), "--verbose"]
+    argv[argv.index("--output-format")+1] = "stream-json"
+
+    def invoke(packet):
+        done = command(argv, work, env, timeout=300, data=packet)
+        reply, evidence = routed_response(done, target)
+        return reply, dict(evidence, cli_version=version)
+    return invoke
+
 
 def codex_readiness():
     """Check the current launcher's own context. Never rely on a stored comparison."""

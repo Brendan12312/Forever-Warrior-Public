@@ -48,7 +48,7 @@ def main():
     result={"revision":revision,"approved_files":len(files),"task":args.task}
     os.environ["FW_OFFLINE_TEST"]="1"
     sys.addaudithook(offline)
-    result["policy_tests"]=suite(ROOT/"ci",22)
+    result["policy_tests"]=suite(ROOT/"ci",27)
     if args.task!="policy":
         require(sys.platform=="win32","Windows required for the broker tests")
         blob=archive(candidate)
@@ -57,7 +57,7 @@ def main():
         require(archive(dict(reversed(list(candidate.items()))))==blob,"non-reproducible package")
         require(OUT.resolve()==OUT,"unsafe output location")
         if args.task=="build":
-            result["broker_tests"]=suite(ROOT/"review",38)
+            result["broker_tests"]=suite(ROOT/"review",39)
             OUT.mkdir(exist_ok=True)
             for name,data in ((BUNDLE,blob),("receipt.json",(json.dumps(result,sort_keys=True)+"\n").encode())):
                 dest=OUT/name
@@ -80,7 +80,7 @@ def main():
                         p=Path(td)/name
                         p.parent.mkdir(parents=True,exist_ok=True)
                         with p.open("xb") as f:f.write(z.read(name))
-                result["broker_tests"]=suite(Path(td).resolve(strict=True)/"review",38)
+                result["broker_tests"]=suite(Path(td).resolve(strict=True)/"review",39)
                 require(receipt.get("broker_tests")==result["broker_tests"],"test count changed")
     print(json.dumps(result,sort_keys=True))
     if os.environ.get("GITHUB_STEP_SUMMARY"):

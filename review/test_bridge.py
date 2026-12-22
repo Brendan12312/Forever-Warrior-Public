@@ -305,6 +305,39 @@ class AdapterTests(unittest.TestCase):
             info.update(normal=ready, binary_sha256='wrong')
             self.assertEqual(providers.codex_readiness(), 'preflight-incomplete')
 
+    def test_routing_cli_flags_and_observed_identity(self):
+        target = {"model":"opus","effort":"max"}
+        init = {"type":"system","subtype":"init","model":"claude-opus-5-5"}
+        message = {"type":"assistant","message":{"model":init["model"],"content":[{"type":"text"}]}}
+        result = {"type":"result","modelUsage":{init["model"]:{}}, "result":"fixture",
+                  "stop_reason":"end_turn","num_turns":1,"subtype":"success"}
+        def done(first, second, third):
+            data = "\n".join(json.dumps(i) for i in (first,second,third)).encode()
+            return subprocess.CompletedProcess([],0,data,b"")
+        for first, second, third in [(dict(init,model="claude-sonnet-5"),message,result),
+                      (init,dict(message,message=dict(message["message"],model="other")),result),
+                      (init,message,dict(result,modelUsage={})),
+                      (init,message,dict(result,effort="low")),
+                      (init,message,dict(result,stop_reason="max_tokens")),
+                      (init,dict(message,message=dict(message["message"],content=[{"type":"tool_use"}])),result)]:
+            with self.assertRaises(providers.Unavailable):
+                providers.routed_response(done(first, second, third),target)
+        with (tempfile.TemporaryDirectory() as folder,
+              patch.object(providers.tempfile,"gettempdir",return_value=str(Path(folder).resolve())),
+              patch.object(providers.tempfile,"mkdtemp",return_value=str(Path(folder).resolve())),
+              patch.object(providers,"check",return_value=("stub",{},"fixture")),
+              patch.object(providers,"command",return_value=done(init,message,result)) as call):
+            reply,evidence = providers.prepare_routed(target)(b"fixture")
+            args = call.call_args.args[0]
+            self.assertEqual(args[args.index("--model")+1],"opus")
+            self.assertEqual(args[args.index("--effort")+1],"max")
+            self.assertNotIn("--fallback-model",args)
+            self.assertEqual(reply,"fixture")
+            self.assertIsNone(evidence["effort_observed"])
+            self.assertEqual(evidence["model_observed"],init["model"])
+            with self.assertRaises(providers.Unavailable):
+                providers.prepare_routed(dict(target,effort="low"))
+
     def test_restricted_commands(self):
         c = providers.arguments('codex', Path('.'))
         self.assertEqual(c[c.index('--sandbox')+1], 'read-only')

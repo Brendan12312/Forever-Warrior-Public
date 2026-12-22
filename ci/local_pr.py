@@ -46,6 +46,8 @@ def wait_for_ci(config, key, get, timeout):
 
 
 def run(config, root, number, head, mode, get, prepare, payload=None, wait=0):
+    if mode == "status":
+        return core.status(root, number, head)
     preview = mode == "preview"
 
     def current():
@@ -72,19 +74,25 @@ def run(config, root, number, head, mode, get, prepare, payload=None, wait=0):
             return {"state": "published" if (path / "published.json").exists()
                     else "publication-unconfirmed", "redispatch": False}
         return {"state": "cached", "review": core.verified(path, key)}
+    if mode == "check" and core.routing_dir(root, key).exists():
+        return {"state": "routing-claimed", "redispatch": False}
     run_id = None if preview else wait_for_ci(config, key, get, wait)
     files = core.changes(key, get("compare/" + key["base"] + "..." + key["head"]))
     if mode in ("preview", "check"):
         current()
         return {"state": "offline-preview" if preview else "ready", "key": key, "run": run_id,
-                "patch_bytes": len(core.encode(files)), "files": sorted(files)}
+                "floor": core.minimum(files), "patch_bytes": len(core.encode(files)), "files": sorted(files)}
+    if mode == "plan":
+        return {"state": "planned", "plan": core.propose(root, key, run_id, files, payload, prepare, current)}
+    if mode == "started":
+        return core.started(root, key, run_id, files, payload, current)
     core.require(mode == "review", "invalid operation")
     return {"state": "reviewed", "review": core.exchange(root, key, run_id, files, payload, prepare, current)}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("preview", "check", "review", "finish", "receipt"))
+    parser.add_argument("mode", choices=("status", "preview", "check", "plan", "started", "review", "finish", "receipt"))
     parser.add_argument("number", type=int)
     parser.add_argument("head")
     parser.add_argument("--wait", type=int, choices=range(0, 481), default=0, metavar="SECONDS")
@@ -96,13 +104,15 @@ def main():
     root = HERE.parent / "records"
     core.require(root.resolve() == root and root.is_dir(), "invalid receipt directory")
 
-    def prepare():
+    def prepare(target):
         import providers
-        return providers.prepare("claude")[1]
+        return providers.prepare_routed(target)
 
     payload = None
-    if args.mode in ("review", "finish", "receipt"):
-        payload = json.loads(sys.stdin.buffer.read(20000).decode("utf-8-sig"))
+    if args.mode in ("plan", "started", "review", "finish", "receipt"):
+        raw = sys.stdin.buffer.read(20001)
+        core.require(len(raw) <= 20000, "oversized submission")
+        payload = core.response_object(raw.decode("utf-8-sig"))
     response = run(config, root, args.number, args.head, args.mode,
                    lambda path: fetch(config, path), prepare, payload, args.wait)
     print(json.dumps(response, ensure_ascii=True))
