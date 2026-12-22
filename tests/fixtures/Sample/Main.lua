@@ -1,0 +1,3 @@
+-- A synthetic packaging fixture. No game API calls.
+local _, sample = ...
+sample.loaded = true

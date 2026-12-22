@@ -1,0 +1,131 @@
+name: Forever Warrior CI
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fw-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  FW_OFFLINE_TEST: "1"
+  PYTHONUTF8: "1"
+
+jobs:
+  policy:
+    name: Source and privacy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.17'
+      - name: Check tracked paths, staged bytes and synthetic addon
+        run: python -I -B -X utf8 ci/check.py policy
+      - name: Lint Python and GitHub Actions
+        run: python -I -B -X utf8 ci/lint.py ci
+
+  build:
+    name: Windows tests and package
+    needs: policy
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.17'
+      - name: Install pinned coverage tool
+        run: |
+          python -I -m pip --isolated install --no-deps --only-binary=:all: --require-hashes -r ci/coverage.txt
+      - name: Run Windows tests, enforce coverage and compare two builds
+        run: python -I -B -X utf8 ci/measure.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: review-tools-${{ github.sha }}
+          path: |
+            dist/review-tools.zip
+            dist/receipt.json
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+          overwrite: true
+
+  verify:
+    name: Verify downloaded package
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.17'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: review-tools-${{ github.sha }}
+          path: dist
+          digest-mismatch: error
+      - name: Check revision, compare every member and test the extracted code
+        run: python -I -B -X utf8 ci/check.py verify
+
+  required:
+    name: Required checks
+    if: ${{ always() }}
+    needs: [policy, build, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Reject any missing, cancelled or failed job
+        env:
+          SOURCE_RESULT: ${{ needs.policy.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+        run: |
+          test "$SOURCE_RESULT" = success
+          test "$BUILD_RESULT" = success
+          test "$VERIFY_RESULT" = success
+
+  coordinate:
+    name: Coordinate local reviews
+    needs: required
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    permissions: {}
+    timeout-minutes: 2
+    steps:
+      - name: Release owner review
+        id: release
+        if: >-
+          github.run_attempt == 1 &&
+          (github.event.action == 'opened' || github.event.action == 'ready_for_review') &&
+          !github.event.pull_request.draft &&
+          github.base_ref == 'main' &&
+          github.event.pull_request.head.repo.id == github.event.repository.id &&
+          github.event.pull_request.user.type == 'User' &&
+          github.event.pull_request.user.id == github.event.repository.owner.id &&
+          github.event.sender.id == github.event.repository.owner.id
+        env:
+          HEAD_ID: ${{ github.event.pull_request.head.sha }}
+          BASE_ID: ${{ github.event.pull_request.base.sha }}
+        run: |
+          printf 'Local review eligible for %s against %s. This is a routing decision only.\n' "$HEAD_ID" "$BASE_ID" >> "$GITHUB_STEP_SUMMARY"
+      - name: Hold local review
+        if: ${{ steps.release.outcome == 'skipped' }}
+        run: echo "No local review requested for this event." >> "$GITHUB_STEP_SUMMARY"

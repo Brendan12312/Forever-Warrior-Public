@@ -1,0 +1,4 @@
+## Interface: 16001
+## Title: Offline CI fixture
+## Version: 0.0.1
+Main.lua
